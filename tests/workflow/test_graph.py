@@ -3,118 +3,78 @@ from __future__ import annotations
 from unittest.mock import Mock, patch
 
 import pytest
+from langgraph.graph import END
 
-from voice_agent.schemas import WorkflowSource
-from voice_agent.workflow.graph import build_graph, invoke_workflow
+from voice_agent.schemas import DeepAgentTurnSummary
+from voice_agent.workflow.graph import _route_after_voice, build_graph, invoke_workflow
 
 
-def test_build_graph_routes_local_file_through_transcribe_and_summarize() -> None:
+def test_build_graph_loops_voice_and_deep_agent_until_quit() -> None:
     calls: list[str] = []
 
-    def fake_router(state: dict[str, str]) -> dict[str, WorkflowSource]:
-        calls.append("router")
-        assert state["source"] == WorkflowSource.LOCAL_FILE
-        return {"source": WorkflowSource.LOCAL_FILE}
-
-    def fake_transcribe_file(state: dict[str, str]) -> dict[str, str]:
-        calls.append("transcribe_file")
-        assert state["user_input"] == "meeting notes"
-        return {"transcript_path": "data/temp/meeting.txt"}
-
-    def fake_summarize(state: dict[str, str]) -> dict[str, dict[str, str]]:
-        calls.append("summarize")
-        assert state["transcript_path"] == "data/temp/meeting.txt"
-        return {"summary": {"summary": "done"}}
-
-    with (
-        patch("voice_agent.workflow.graph.router_node", side_effect=fake_router) as router,
-        patch(
-            "voice_agent.workflow.graph.transcribe_file_node", side_effect=fake_transcribe_file
-        ) as transcribe_file,
-        patch("voice_agent.workflow.graph.summarize_node", side_effect=fake_summarize) as summarize,
-        patch("voice_agent.workflow.graph.live_voice_node") as live_voice,
-    ):
-        graph = build_graph()
-        result = graph.invoke(
-            {
-                "user_input": "meeting notes",
-                "source": WorkflowSource.LOCAL_FILE,
-            }
-        )
-
-    assert calls == ["router", "transcribe_file", "summarize"]
-    assert result["transcript_path"] == "data/temp/meeting.txt"
-    assert result["summary"] == {"summary": "done"}
-    router.assert_called_once()
-    transcribe_file.assert_called_once()
-    summarize.assert_called_once()
-    live_voice.assert_not_called()
-
-
-def test_build_graph_routes_live_voice_and_skips_summarize() -> None:
-    calls: list[str] = []
-
-    def fake_router(state: dict[str, str]) -> dict[str, WorkflowSource]:
-        calls.append("router")
-        assert state["source"] == WorkflowSource.LIVE_VOICE
-        return {"source": WorkflowSource.LIVE_VOICE}
-
-    def fake_live_voice(state: dict[str, str]) -> dict[str, str]:
+    def fake_live_voice(state: dict[str, object]) -> dict[str, object]:
         calls.append("live_voice")
-        return {"live_transcript": "hello live"}
+        if len(calls) == 1:
+            return {"task": "first task", "should_exit": False}
+        return {"live_transcript": "quit", "should_exit": True}
+
+    def fake_deep_agent(state: dict[str, object]) -> dict[str, object]:
+        calls.append("deep_agent")
+        return {
+            "turn_summary": DeepAgentTurnSummary(
+                summary="done",
+                key_outcomes=["ok"],
+                artifacts=["data/temp/a.txt"],
+            ),
+            "deep_agent_thread_id": "thread-1",
+        }
 
     with (
-        patch("voice_agent.workflow.graph.router_node", side_effect=fake_router) as router,
-        patch("voice_agent.workflow.graph.live_voice_node", side_effect=fake_live_voice) as live_voice,
-        patch("voice_agent.workflow.graph.transcribe_file_node") as transcribe_file,
-        patch("voice_agent.workflow.graph.summarize_node") as summarize,
+        patch("voice_agent.workflow.graph.live_voice_node", side_effect=fake_live_voice),
+        patch("voice_agent.workflow.graph.deep_agent_node", side_effect=fake_deep_agent),
     ):
         graph = build_graph()
-        result = graph.invoke({"source": WorkflowSource.LIVE_VOICE})
+        result = graph.invoke({})
 
-    assert calls == ["router", "live_voice"]
-    assert result["live_transcript"] == "hello live"
-    router.assert_called_once()
-    live_voice.assert_called_once()
-    transcribe_file.assert_not_called()
-    summarize.assert_not_called()
+    assert calls == ["live_voice", "deep_agent", "live_voice"]
+    assert result["should_exit"] is True
+    assert result["turn_summary"].summary == "done"
 
 
-def test_invoke_workflow_trims_input_and_calls_graph() -> None:
+def test_route_after_voice_exits_on_should_exit() -> None:
+    assert _route_after_voice({"should_exit": True}) == END
+    assert _route_after_voice({"should_exit": False}) == "deep_agent"
+
+
+def test_invoke_workflow_calls_compiled_graph() -> None:
     graph = Mock()
-    graph.invoke.return_value = {"summary": {"summary": "ok"}}
+    graph.invoke.return_value = {
+        "turn_summary": DeepAgentTurnSummary(summary="ok"),
+        "should_exit": True,
+    }
 
     with patch("voice_agent.workflow.graph.build_graph", return_value=graph) as build:
-        result = invoke_workflow("  hello world  \n")
+        result = invoke_workflow()
 
-    assert result == {"summary": {"summary": "ok"}}
+    assert result["turn_summary"].summary == "ok"
     build.assert_called_once_with()
-    graph.invoke.assert_called_once_with(
-        {
-            "user_input": "hello world",
-            "source": WorkflowSource.LOCAL_FILE,
-            "stop_key": None,
-        }
-    )
+    graph.invoke.assert_called_once_with({})
 
 
-def test_invoke_workflow_live_voice_allows_empty_input() -> None:
-    graph = Mock()
-    graph.invoke.return_value = {"live_transcript": "ready"}
+def test_build_graph_skips_deep_agent_when_quit_on_first_voice() -> None:
+    calls: list[str] = []
 
-    with patch("voice_agent.workflow.graph.build_graph", return_value=graph):
-        result = invoke_workflow("", source=WorkflowSource.LIVE_VOICE, stop_key="q")
+    def fake_live_voice(_state: dict[str, object]) -> dict[str, object]:
+        calls.append("live_voice")
+        return {"live_transcript": "quit", "should_exit": True}
 
-    assert result == {"live_transcript": "ready"}
-    graph.invoke.assert_called_once_with(
-        {
-            "user_input": "",
-            "source": WorkflowSource.LIVE_VOICE,
-            "stop_key": "q",
-        }
-    )
+    with (
+        patch("voice_agent.workflow.graph.live_voice_node", side_effect=fake_live_voice),
+        patch("voice_agent.workflow.graph.deep_agent_node") as deep_agent,
+    ):
+        graph = build_graph()
+        result = graph.invoke({})
 
-
-def test_invoke_workflow_rejects_empty_input() -> None:
-    with pytest.raises(ValueError, match="Input cannot be empty"):
-        invoke_workflow("   \n")
+    assert calls == ["live_voice"]
+    deep_agent.assert_not_called()
+    assert result["should_exit"] is True

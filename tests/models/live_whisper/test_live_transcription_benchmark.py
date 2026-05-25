@@ -35,6 +35,14 @@ TRANSCRIPT_FIXTURE_PATH = (
 PLACEHOLDER_PREFIX = "[PLACEHOLDER]"
 RESULTS_FILE_PATH = Path(__file__).resolve().parents[3] / "data" / "test" / "live_integration.txt"
 CHUNK_SECONDS = 1.5
+DEFAULT_BENCHMARK_MODEL = "medium"
+LIVE_WHISPER_MODEL_SIZES: tuple[str, ...] = (
+    "tiny",
+    "base",
+    "small",
+    "medium",
+    "large-v2",
+)
 
 _BENCHMARK_RESULTS: list[dict[str, object]] = []
 
@@ -312,6 +320,7 @@ def _run_case(
     youtube_source_audio: SourceAudio,
     ground_truth_transcript: str,
     case: GridCase,
+    model_name: str,
     include_summary: bool,
 ) -> dict[str, object]:
     prepared_wav = _prepare_chunkable_wav(youtube_source_audio, tmp_path)
@@ -320,7 +329,7 @@ def _run_case(
     assert total_audio_seconds > 0.0
 
     config = LiveWhisperConfig(
-        model_name="base",
+        model_name=model_name,
         device="cuda",
         compute_type="int8_float16",
         sample_rate=16_000,
@@ -336,7 +345,8 @@ def _run_case(
     assert predicted_transcript
     assert measured_chunks > 0
     metrics: dict[str, object] = {
-        "backend": f"live_whisper_{case.name}",
+        "backend": f"live_whisper_{model_name}_{case.name}",
+        "model_name": model_name,
         "latency_seconds": latency_seconds,
         "audio_seconds": total_audio_seconds,
         "rtf_total": latency_seconds / total_audio_seconds,
@@ -378,12 +388,45 @@ def test_live_transcription_benchmark_realtime_chunks(
             consumer_batch_size=8,
             consumer_wait_seconds=0.2,
         ),
+        model_name=DEFAULT_BENCHMARK_MODEL,
         include_summary=True,
     )
     print(
         "Average chunk E2E latency: "
         f"{float(metrics['avg_chunk_e2e_latency_seconds']):.3f}s "
         f"across {int(metrics['measured_chunks'])} chunks"
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("model_name", LIVE_WHISPER_MODEL_SIZES, ids=lambda name: name)
+def test_live_transcription_benchmark_model_comparison(
+    tmp_path: Path,
+    youtube_source_audio: SourceAudio,
+    ground_truth_transcript: str,
+    model_name: str,
+) -> None:
+    _skip_if_benchmark_unavailable()
+    _skip_if_cuda_unavailable()
+
+    metrics = _run_case(
+        tmp_path=tmp_path,
+        youtube_source_audio=youtube_source_audio,
+        ground_truth_transcript=ground_truth_transcript,
+        case=GridCase(
+            name="model_comparison",
+            chunk_seconds=CHUNK_SECONDS,
+            consumer_batch_size=8,
+            consumer_wait_seconds=0.2,
+        ),
+        model_name=model_name,
+        include_summary=True,
+    )
+    print(
+        f"Model {model_name}: RTF={float(metrics['rtf_total']):.3f} "
+        f"WER={float(metrics['wer']):.3f} "
+        f"avg_chunk_latency={float(metrics['avg_chunk_e2e_latency_seconds']):.3f}s"
     )
 
 
@@ -404,5 +447,6 @@ def test_live_transcription_chunk_latency_grid_template(
         youtube_source_audio=youtube_source_audio,
         ground_truth_transcript=ground_truth_transcript,
         case=case,
+        model_name=DEFAULT_BENCHMARK_MODEL,
         include_summary=False,
     )

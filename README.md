@@ -2,20 +2,19 @@
 
 ## Overview
 
-Voice Agent preprocesses `--source local_file` inputs (YouTube URL or local media path) or `--source live_voice` microphone audio, transcribes with a backend-agnostic Whisper stack or a live `faster-whisper` pipeline, and (for file input) produces a structured summary through a LangGraph workflow.
+Voice Agent runs a voice-only session: live microphone capture → LangChain Deep Agent orchestration (planning, tools, HITL, subagents) → voice again for the next prompt until you say quit.
 
 ### Workflow routing
 
 ```text
-START -> router
-           |-- live_voice  -> live mic STT -> END (prints transcript)
-           |-- local_file  -> transcribe_file -> summarize -> END
+START -> live_voice -> deep_agent -> live_voice -> ... until quit
 ```
 
 Current implemented flow:
 
-- `local_file`: YouTube URL or local file → normalize → batch Whisper transcription → persist transcript → Ollama summary
-- `live_voice`: microphone → asyncio producer/consumer queue → batched CUDA `faster-whisper` → print final transcript and exit (no summarize step)
+- **live_voice**: microphone → `faster-whisper` live STT → task text (Press Enter to stop; say `quit` to exit)
+- **deep_agent**: `create_deep_agent` with `write_todos`, filesystem/shell tools, Whisper `transcribe_audio`, `ask_user` HITL, and `summary-agent` subagent
+- Loop repeats until the voice transcript is `quit` or `q`
 - Media normalization to 16 kHz mono PCM WAV where needed
 - Unified transcription schemas for downstream agents
 - Persisted transcript text under `data/temp/` (file mode)
@@ -129,15 +128,14 @@ Settings are read from `.env` (see `.env.example`):
 
 ```env
 WHISPER_BACKEND=python
-WHISPER_MODEL=base
+WHISPER_MODEL=large
 WHISPER_DEVICE=cuda
 WHISPER_LANGUAGE=
 WHISPER_LC_DEVICE=cuda
-WHISPER_LC_MODEL=openai/whisper-base
-FASTER_WHISPER_MODEL_SIZE=base
-WHISPER_SOURCE_MODE=local_file
+WHISPER_LC_MODEL=openai/whisper-large-v3
+FASTER_WHISPER_MODEL_SIZE=large-v3
 
-LIVE_WHISPER_MODEL=base
+LIVE_WHISPER_MODEL=medium
 LIVE_WHISPER_DEVICE=cuda
 LIVE_WHISPER_COMPUTE_TYPE=int8_float16
 LIVE_WHISPER_SAMPLE_RATE=16000
@@ -146,12 +144,21 @@ LIVE_WHISPER_QUEUE_MAXSIZE=32
 LIVE_WHISPER_CONSUMER_BATCH_SIZE=8
 LIVE_WHISPER_CONSUMER_WAIT_SECONDS=0.2
 LIVE_WHISPER_STOP_POLL_SECONDS=0.1
-LIVE_WHISPER_STOP_KEY=q
 
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=qwen3:14b
 OLLAMA_TEMPERATURE=0.2
+
+# LangSmith — https://docs.langchain.com/langsmith/trace-with-langchain
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=
+LANGSMITH_ENDPOINT=
+LANGSMITH_PROJECT=voice-agent
+LANGSMITH_WORKSPACE_ID=
+LANGCHAIN_CALLBACKS_BACKGROUND=false
 ```
+
+`configure_langsmith_tracing()` runs at startup (`main.py` and `invoke_workflow`) and copies these values into the process environment so LangChain and Deep Agents traces appear in LangSmith automatically.
 
 ### Batch transcription backends (`local_file`)
 
@@ -166,43 +173,23 @@ The file transcription service accepts `SourceAudio` and returns `TranscriptionR
 
 ## Running the Project
 
-### `local_file` (default)
-
-YouTube URL:
+Voice session (live mic → deep agent loop until you say quit):
 
 ```bash
-uv run python main.py --source local_file --input "https://www.youtube.com/watch?v=xzcaW7c98_s"
+uv run python main.py
 ```
 
-Local media file:
-
-```bash
-uv run python main.py --source local_file --input "/absolute/path/to/media.mp4"
-```
-
-Omit `--input` to use the built-in default YouTube URL in `main.py`.
-
-### `live_voice`
-
-Microphone streaming (graph ends after transcript; no summary):
-
-```bash
-uv run python main.py --source live_voice
-```
-
-Or use the helper script:
+Or:
 
 ```bash
 ./scripts/run_default_youtube.sh
 ```
 
-Stop capture: type `LIVE_WHISPER_STOP_KEY` (default `q`) and press Enter. Final transcript is printed to the terminal.
-
-Optional stop key override:
-
-```bash
-uv run python main.py --source live_voice --stop-key q
-```
+- Before each recording: type **q** + Enter at the CLI prompt to quit, or press Enter to start speaking.
+- Press **Enter** again to stop each voice capture (type **q** + Enter on that line to quit as well).
+- Say **quit** or **q** in the voice transcript to end the session.
+- Deep-agent history is kept across turns via a shared LangGraph thread plus an explicit session-history block injected into each new voice request; history resets only after quit.
+- Sensitive tool calls (shell, file writes, transcription, `ask_user`) pause for CLI approval via HITL middleware.
 
 ## Tests
 
@@ -212,10 +199,10 @@ Unit tests (Whisper service):
 PYTHONPATH=src uv run python -m pytest tests/models/whisper/test_settings.py tests/models/whisper/test_normalizer.py tests/models/whisper/test_service.py
 ```
 
-Workflow and summary agent:
+Workflow, agents, and utilities:
 
 ```bash
-PYTHONPATH=src uv run python -m pytest tests/workflow/test_graph.py tests/workflow/test_nodes.py tests/agent/test_summary_agent.py
+PYTHONPATH=src uv run python -m pytest tests/workflow/ tests/agent/ tests/utils/test_hitl.py
 ```
 
 Batch Whisper integration benchmark (CUDA):
@@ -243,13 +230,15 @@ Benchmark result files:
 | `tests/models/whisper/test_transcription_benchmark.py` | `data/test/integreation.txt` |
 | `tests/models/live_whisper/test_live_transcription_benchmark.py` | `data/test/live_integration.txt` |
 
-Live benchmark reports latency vs audio duration (RTF), WER/CER/token-F1, and average per-chunk end-to-end latency. A parametrized grid test for chunk-size tuning exists but is skipped by default.
+Live benchmark reports latency vs audio duration (RTF), WER/CER/token-F1, and average per-chunk end-to-end latency. `test_live_transcription_benchmark_model_comparison` parametrizes `tiny`, `base`, `small`, `medium`, and `large-v2` and writes a comparison table to `data/test/live_integration.txt`. A parametrized grid test for chunk-size tuning exists but is skipped by default.
 
 ## Roadmap
 
-- [x] Add summarization agent implementation and structured summary outputs
+- [x] Invoke a LangChain `deep_agent` and interface it through voice (live loop)
+- [ ] Add HITL confirmation for agent commands and for paths/YouTube links pasted via CLI
+- [ ] Expose and orchestrate tool use for the deep agent (file read, transcription, summarization, etc.)
+- [x] Integrate LangSmith for tracing, evaluation, and debugging of agent runs
 - [ ] Parse conversations into speaker-attributed output with speaker list
-- [x] Add live speech-to-text input from user microphone
 - [ ] Add package CLI command for `run --source ...`
 - [ ] Add optional persistence for transcripts and summaries
 

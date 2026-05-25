@@ -19,7 +19,7 @@ class WhisperSettings(BaseSettings):
     )
 
     whisper_backend: WhisperBackend = Field(default=WhisperBackend.PYTHON, alias="WHISPER_BACKEND")
-    whisper_model: str = Field(default="base", alias="WHISPER_MODEL")
+    whisper_model: str = Field(default="large", alias="WHISPER_MODEL")
     whisper_device: str = Field(default="cpu", alias="WHISPER_DEVICE")
     whisper_language: str | None = Field(default=None, alias="WHISPER_LANGUAGE")
     whisper_lc_device: str = Field(default="auto", alias="WHISPER_LC_DEVICE")

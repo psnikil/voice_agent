@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +10,7 @@ from langchain_community.tools.file_management.read import ReadFileTool
 from langchain_ollama import ChatOllama
 
 from voice_agent.agent.config import AgentSettings
+from voice_agent.agent.middleware import build_retry_middleware
 from voice_agent.agent.prompts import build_summary_system_prompt
 from voice_agent.schemas import READ_FILE_TOOL_SPEC, StructuredSummary
 
@@ -32,12 +31,12 @@ def build_summary_agent(settings: AgentSettings | None = None):
         model=configured_settings.ollama_model,
         base_url=configured_settings.ollama_base_url,
         temperature=configured_settings.ollama_temperature,
-        num_ctx=50000,
     )
     return create_agent(
         model=model,
         tools=[read_file_tool],
         system_prompt=system_prompt,
+        middleware=build_retry_middleware(),
         response_format=StructuredSummary,
         name="summary_agent",
     )
@@ -61,45 +60,32 @@ def run_summary_agent(
     return _coerce_structured_summary(result)
 
 
-def _coerce_structured_summary(payload: Any) -> StructuredSummary:
-    if isinstance(payload, StructuredSummary):
-        return payload
+def _coerce_structured_summary(result: dict[str, Any] | str) -> StructuredSummary:
+    if isinstance(result, str):
+        return StructuredSummary.model_validate_json(result)
 
-    if isinstance(payload, dict):
-        structured_response = payload.get("structured_response")
-        if structured_response is not None:
-            return _coerce_structured_summary(structured_response)
+    structured_response = result.get("structured_response")
+    if isinstance(structured_response, StructuredSummary):
+        return structured_response
+    if isinstance(structured_response, dict):
+        return StructuredSummary.model_validate(structured_response)
 
-        messages = payload.get("messages")
-        if messages:
-            return _coerce_structured_summary(_message_content(messages[-1]))
-
-        return StructuredSummary.model_validate(payload)
-
-    if isinstance(payload, str):
-        return StructuredSummary.model_validate(_parse_json_object(payload))
+    messages = result.get("messages")
+    if messages:
+        last_message = messages[-1]
+        content = (
+            last_message.get("content")
+            if isinstance(last_message, dict)
+            else getattr(last_message, "content", None)
+        )
+        if isinstance(content, StructuredSummary):
+            return content
+        if isinstance(content, dict):
+            return StructuredSummary.model_validate(content)
+        if isinstance(content, str) and content.strip():
+            return StructuredSummary.model_validate_json(content)
 
     raise RuntimeError("Agent did not return a structured summary payload.")
-
-
-def _message_content(message: Any) -> Any:
-    if isinstance(message, dict):
-        return message.get("content", "")
-    return getattr(message, "content", message)
-
-
-def _parse_json_object(text: str) -> dict[str, Any]:
-    stripped = text.strip()
-    if stripped.startswith("```"):
-        stripped = re.sub(r"^```(?:json)?\s*", "", stripped, flags=re.IGNORECASE)
-        stripped = re.sub(r"\s*```$", "", stripped)
-    try:
-        parsed = json.loads(stripped)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("Agent returned invalid JSON for structured summary.") from exc
-    if not isinstance(parsed, dict):
-        raise RuntimeError("Agent JSON summary must be an object.")
-    return parsed
 
 
 def _path_for_tool(transcript_path: Path) -> str:

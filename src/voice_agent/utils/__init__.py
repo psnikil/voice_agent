@@ -10,6 +10,8 @@ from voice_agent.utils.source_routing import (
     preprocess_source,
     resolve_workflow_source,
 )
+from voice_agent.utils.langsmith_tracing import LangSmithSettings, configure_langsmith_tracing
+from voice_agent.utils.transcription import transcribe_source_input
 from voice_agent.utils.transcript_io import save_transcript_text, transcript_path_for
 from voice_agent.utils.youtube_processing import process_youtube_link
 
@@ -25,4 +27,7 @@ __all__ = [
     "resolve_workflow_source",
     "save_transcript_text",
     "transcript_path_for",
+    "LangSmithSettings",
+    "configure_langsmith_tracing",
+    "transcribe_source_input",
 ]

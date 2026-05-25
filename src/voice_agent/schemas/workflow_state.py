@@ -1,22 +1,18 @@
-"""State schema used by the LangGraph workflow."""
+"""State schema used by the voice-only LangGraph workflow."""
 
 from __future__ import annotations
 
 from typing import TypedDict
 
-from voice_agent.schemas.source_audio import SourceType, TranscriptionResult, WorkflowSource
-from voice_agent.schemas.summary import StructuredSummary
+from voice_agent.schemas.deep_agent import DeepAgentTurnSummary
 
 
 class WorkflowState(TypedDict, total=False):
-    """Graph state shared between workflow nodes."""
+    """Graph state shared between live voice and deep agent nodes."""
 
-    user_input: str
-    source: WorkflowSource
-    stop_key: str
     live_transcript: str
-    source_type: SourceType
-    transcript_path: str
-    transcription: TranscriptionResult
-    summary: StructuredSummary
+    task: str
+    turn_summary: DeepAgentTurnSummary
+    deep_agent_thread_id: str
+    should_exit: bool
     error: str

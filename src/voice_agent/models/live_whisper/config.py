@@ -10,7 +10,7 @@ import os
 class LiveWhisperConfig:
     """Runtime settings for live microphone streaming and batched decoding."""
 
-    model_name: str = "base"
+    model_name: str = "medium"
     device: str = "cuda"
     compute_type: str = "int8_float16"
     language: str | None = None
@@ -33,7 +33,7 @@ class LiveWhisperConfig:
     def from_env(cls) -> LiveWhisperConfig:
         """Build settings from environment variables."""
         return cls(
-            model_name=os.getenv("LIVE_WHISPER_MODEL", "base"),
+            model_name=os.getenv("LIVE_WHISPER_MODEL", "medium"),
             device=os.getenv("LIVE_WHISPER_DEVICE", "cuda"),
             compute_type=os.getenv("LIVE_WHISPER_COMPUTE_TYPE", "int8_float16"),
             language=os.getenv("LIVE_WHISPER_LANGUAGE") or None,

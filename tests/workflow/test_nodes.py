@@ -1,21 +1,28 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from voice_agent.schemas import (
+    DeepAgentTurnSummary,
     MediaKind,
     SourceAudio,
     SourceType,
     StructuredSummary,
     TranscriptSegment,
     TranscriptionResult,
-    WorkflowSource,
     WhisperBackend,
 )
-from voice_agent.workflow.nodes import router_node, summarize_node, transcribe_file_node, transcribe_node
+from voice_agent.workflow.nodes import (
+    _is_quit_transcript,
+    deep_agent_node,
+    live_voice_node,
+    summarize_node,
+    transcribe_file_node,
+    transcribe_node,
+)
 
 
 def _source_audio(path: Path, source_type: SourceType) -> SourceAudio:
@@ -40,19 +47,73 @@ def _transcription(source_audio: SourceAudio) -> TranscriptionResult:
     )
 
 
-def test_router_node_resolves_source_mode() -> None:
-    with patch(
-        "voice_agent.workflow.nodes.resolve_workflow_source",
-        return_value=WorkflowSource.LIVE_VOICE,
-    ) as resolve:
-        state = router_node({"source": "live_voice"})  # type: ignore[typeddict-item]
+@pytest.mark.parametrize("transcript", ["quit", "QUIT", "q", " Q "])
+def test_is_quit_transcript_detects_exit_tokens(transcript: str) -> None:
+    assert _is_quit_transcript(transcript) is True
 
-    assert state == {"source": WorkflowSource.LIVE_VOICE}
-    resolve.assert_called_once_with("live_voice")
+
+def test_live_voice_node_sets_task_from_transcript() -> None:
+    session = Mock()
+    session.run = AsyncMock(return_value="summarize my meeting")
+
+    with (
+        patch("voice_agent.workflow.nodes.threading.Thread") as thread_cls,
+        patch("voice_agent.models.live_whisper.LiveWhisperConfig") as config_cls,
+        patch("voice_agent.models.live_whisper.LiveWhisperSession", return_value=session),
+        patch("voice_agent.workflow.nodes.asyncio.run", side_effect=lambda coro: "summarize my meeting"),
+    ):
+        thread_cls.return_value.start = Mock()
+        thread_cls.return_value.join = Mock()
+        config_cls.from_env.return_value = Mock()
+        state = live_voice_node({})
+
+    assert state["task"] == "summarize my meeting"
+    assert state["should_exit"] is False
+
+
+def test_live_voice_node_sets_should_exit_on_quit() -> None:
+    with (
+        patch("voice_agent.workflow.nodes.threading.Thread") as thread_cls,
+        patch("voice_agent.models.live_whisper.LiveWhisperConfig") as config_cls,
+        patch("voice_agent.models.live_whisper.LiveWhisperSession"),
+        patch("voice_agent.workflow.nodes.asyncio.run", return_value="quit"),
+    ):
+        thread_cls.return_value.start = Mock()
+        thread_cls.return_value.join = Mock()
+        config_cls.from_env.return_value = Mock()
+        state = live_voice_node({})
+
+    assert state["should_exit"] is True
+    assert "task" not in state
+
+
+def test_deep_agent_node_runs_turn_and_returns_summary() -> None:
+    turn_summary = DeepAgentTurnSummary(
+        summary="completed",
+        key_outcomes=["built feature"],
+        artifacts=["src/a.py"],
+    )
+    with patch(
+        "voice_agent.workflow.nodes.run_deep_agent_turn",
+        return_value=(turn_summary, "thread-42"),
+    ) as run_turn:
+        state = deep_agent_node({"task": "build tests"})
+
+    assert state["turn_summary"] == turn_summary
+    assert state["deep_agent_thread_id"] == "thread-42"
+    run_turn.assert_called_once_with(task="build tests", thread_id=None)
+
+
+def test_deep_agent_node_skips_when_should_exit() -> None:
+    with patch("voice_agent.workflow.nodes.run_deep_agent_turn") as run_turn:
+        state = deep_agent_node({"should_exit": True, "task": "ignored"})
+
+    assert state == {}
+    run_turn.assert_not_called()
 
 
 @pytest.mark.parametrize("source_type", [SourceType.YOUTUBE, SourceType.FILE])
-def test_transcribe_file_node_routes_preprocesses_and_saves(
+def test_transcribe_file_node_uses_shared_transcription_helper(
     tmp_path: Path, source_type: SourceType
 ) -> None:
     user_input = (
@@ -62,53 +123,46 @@ def test_transcribe_file_node_routes_preprocesses_and_saves(
     )
     source_audio = _source_audio(tmp_path / "normalized.wav", source_type)
     transcription = _transcription(source_audio)
-    transcript_path = tmp_path / "transcript.txt"
+    transcript_path = str(tmp_path / "transcript.txt")
 
-    with (
-        patch("voice_agent.workflow.nodes.classify_user_input", return_value=source_type) as classify,
-        patch("voice_agent.workflow.nodes.preprocess_source", return_value=source_audio) as preprocess,
-        patch("voice_agent.workflow.nodes.WhisperTranscriptionService") as service_cls,
-        patch("voice_agent.workflow.nodes.save_transcript_text", return_value=transcript_path) as save_text,
-    ):
-        service_instance = service_cls.return_value
-        service_instance.transcribe.return_value = transcription
-        state = transcribe_file_node({"user_input": user_input})
+    with patch(
+        "voice_agent.utils.transcription.transcribe_source_input",
+        return_value=(transcription, transcript_path, source_type),
+    ) as transcribe:
+        state = transcribe_file_node({"task": user_input})
 
-    assert state["source"] == WorkflowSource.LOCAL_FILE
-    assert state["source_type"] == source_type
-    assert state["transcription"] == transcription
-    assert state["transcript_path"] == str(transcript_path)
-    classify.assert_called_once_with(user_input)
-    preprocess.assert_called_once_with(user_input, source_type)
-    service_instance.transcribe.assert_called_once_with(source_audio)
-    save_text.assert_called_once_with(
-        text=transcription.full_text,
-        source_type=source_type,
-        source_input=user_input,
-        metadata=source_audio.metadata,
-    )
+    transcribe.assert_called_once_with(user_input)
+    assert state["turn_summary"].artifacts == [transcript_path]
 
 
 def test_transcribe_node_aliases_transcribe_file_node() -> None:
-    expected = {"transcript_path": "data/temp/demo.txt"}
+    expected = {"task": "demo"}
     with patch("voice_agent.workflow.nodes.transcribe_file_node", return_value=expected) as transcribe:
-        state = transcribe_node({"user_input": "demo input"})
+        state = transcribe_node({"task": "demo input"})
 
     assert state == expected
-    transcribe.assert_called_once_with({"user_input": "demo input"})
+    transcribe.assert_called_once_with({"task": "demo input"})
 
 
 def test_summarize_node_calls_summary_agent() -> None:
     transcript_path = "data/temp/transcript.txt"
     summary = StructuredSummary(summary="short summary", key_points=["k1"])
 
-    with patch("voice_agent.workflow.nodes.run_summary_agent", return_value=summary) as run_agent:
-        state = summarize_node({"transcript_path": transcript_path})
+    with patch("voice_agent.agent.summary_agent.run_summary_agent", return_value=summary) as run_agent:
+        state = summarize_node(
+            {
+                "turn_summary": DeepAgentTurnSummary(
+                    summary="x",
+                    artifacts=[transcript_path],
+                )
+            }
+        )
 
-    assert state == {"summary": summary}
+    assert state["turn_summary"].summary == "short summary"
+    assert state["turn_summary"].key_outcomes == ["k1"]
     run_agent.assert_called_once_with(transcript_path=transcript_path)
 
 
 def test_summarize_node_raises_without_transcript_path() -> None:
     with pytest.raises(ValueError, match="transcript_path is required"):
-        summarize_node({"user_input": "hello"})
+        summarize_node({"task": "hello"})
