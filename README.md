@@ -2,135 +2,137 @@
 
 ## Overview
 
-Voice Agent is a Python project that converts audio content into structured summaries.  
-The current scope supports:
+Voice Agent preprocesses YouTube or local media into Whisper-compatible audio and transcribes it through a backend-agnostic Whisper abstraction.
 
-- YouTube links
-- Local `.mp3` files
-- Local `.wav` files
+Current implemented flow:
 
-Audio is transcribed with OpenAI Whisper served through Ollama (`/api`) and then passed to a summarization agent built with LangChain.
+- YouTube URL or local file input
+- Media normalization to Whisper-compatible audio
+- Transcription with selectable Whisper backends
+- Unified transcription output schema for downstream agents
 
-## Capabilities
+## Latest Implemented Updates
 
-- Ingest audio from a YouTube URL or local audio file
-- Transcribe audio to text with timestamps using Whisper
-- Summarize transcript with an agent-based workflow
-- Return a structured summary format for downstream use
+- Added source preprocessing utilities:
+  - `src/voice_agent/utils/youtube_processing.py`
+  - `src/voice_agent/utils/file_processing.py`
+  - `src/voice_agent/utils/audio_conversion.py`
+- Added normalized source schema and transcription schemas:
+  - `SourceAudio`
+  - `TranscriptSegment`
+  - `TranscriptionResult`
+  - `WhisperBackend`
+- Added Whisper abstraction in `src/voice_agent/models/whisper/` with:
+  - Python `openai-whisper` backend (default)
+  - LangChain `FasterWhisperParser` backend
+  - LangChain `OpenAIWhisperParserLocal` backend
+  - service-level backend selection and optional fallback
+- Added `.env`-driven model settings via `pydantic-settings`
+- Added benchmark + validation tests under `tests/models/whisper/`
+- Added benchmark transcript fetch script:
+  - `tests/scripts/fetch_youtube_truth.py`
+- Added benchmark output persistence:
+  - `data/test/integreation.txt`
 
-## Tech Stack
-
-- Python
-- [uv](https://docs.astral.sh/uv/)
-- LangChain
-- Whisper (via Ollama API)
-- `langchain-ollama`
-
-## High-Level Architecture
-
-The project is organized around clear abstractions so each part can evolve independently.
+## Project Layout
 
 ```text
 voice_agent/
 ├── main.py
 ├── pyproject.toml
 ├── README.md
-└── src/
-    └── voice_agent/
-        ├── agent/          # Summarization agent abstraction and implementations
-        ├── models/         # Speech-to-text model abstraction (Whisper via Ollama)
-        ├── tools/          # Agent programmatic tools (LangChain-compatible tools/actions)
-        ├── workflow/       # End-to-end orchestration pipeline
-        ├── utils/          # Shared helpers and adapters (YouTube ingestion, audio loading, I/O, formatting, validation, logging)
-        └── schemas/        # Structured output schemas for transcript and summary
+├── data/
+│   ├── temp/          # normalized/generated audio assets
+│   └── test/          # benchmark result output files
+├── src/
+│   └── voice_agent/
+│       ├── agent/
+│       ├── models/
+│       │   └── whisper/
+│       ├── tools/
+│       ├── workflow/
+│       ├── utils/
+│       └── schemas/
+└── tests/
+    └── models/
+        └── whisper/
 ```
 
-## Workflow
+## Tech Stack
 
-1. Input is received as either:
-   - YouTube URL, or
-   - local `.wav` / `.mp3` path
-2. Audio is extracted/loaded and normalized
-3. Whisper model is called through Ollama API
-4. Timestamped transcript is generated
-5. Transcript is passed to summarization agent
-6. Structured summary is returned
+- Python 3.13
+- [uv](https://docs.astral.sh/uv/)
+- LangChain + langchain-community
+- OpenAI Whisper (`openai-whisper`)
+- Pydantic + pydantic-settings
+- yt-dlp
+- Pytest
 
-## Installation
+## Transcription Backends
 
-### Prerequisites
+The transcription service accepts `SourceAudio` and returns `TranscriptionResult`.
 
-- Python `3.13+`
-- `uv` installed
-- Ollama running locally
-- Whisper model pulled in Ollama
+Backends:
 
-### Setup
+- `python` (default)
+- `faster_whisper`
+- `openai_whisper_local`
+- `auto` (resolve by availability checks)
 
-```bash
-git clone <your-repo-url>
-cd voice_agent
-uv sync
-```
+Configuration is read from `.env`:
 
-Install missing libraries if needed:
-
-```bash
-uv add langchain langchain-ollama openai-whisper yt-dlp pydantic
+```env
+WHISPER_BACKEND=python
+WHISPER_MODEL=base
+WHISPER_DEVICE=cuda
+WHISPER_LANGUAGE=
+WHISPER_LC_DEVICE=cuda
+WHISPER_LC_MODEL=openai/whisper-base
+FASTER_WHISPER_MODEL_SIZE=base
 ```
 
 ## Running the Project
 
-Current entrypoint:
+Run the default YouTube pipeline:
 
 ```bash
 uv run python main.py
 ```
 
-Recommended future CLI shape:
+Run with a custom YouTube link:
 
 ```bash
-uv run python -m voice_agent run --source "https://youtube.com/..."
-uv run python -m voice_agent run --source "./sample.wav"
+uv run python main.py --youtube-link "https://www.youtube.com/watch?v=xzcaW7c98_s"
 ```
-> TODO: Replace with the actual output shape
-## Output Shape (Example)
 
-```json
-{
-  "title": "Episode / Video title",
-  "high_level_summary": "One paragraph summary",
-  "key_points": [
-    "Point 1",
-    "Point 2"
-  ],
-  "action_items": [
-    "Action item 1"
-  ],
-  "timestamped_sections": [
-    {
-      "start": "00:01:12",
-      "end": "00:03:48",
-      "topic": "Main discussion topic",
-      "summary": "Section summary"
-    }
-  ]
-}
+## Tests
+
+Unit tests:
+
+```bash
+PYTHONPATH=src uv run python -m pytest tests/models/whisper/test_settings.py tests/models/whisper/test_normalizer.py tests/models/whisper/test_service.py
 ```
+
+Integration benchmark:
+
+```bash
+PYTHONPATH=src uv run python -m pytest tests/models/whisper/test_transcription_benchmark.py -s -m integration
+```
+
+The benchmark writes metrics to:
+
+- `data/test/integreation.txt`
 
 ## Roadmap
 
-- [ ] Implement project folder structure under `src/voice_agent/`
-- [ ] Add Whisper service abstraction with Ollama `/api` integration
-- [ ] Add YouTube/audio ingestion utilities under `utils/`
-- [ ] Add transcript schema including timestamps
-- [ ] Add summarization agent with structured output parser
-- [ ] Add CLI command for `run --source ...`
-- [ ] Add tests for workflow and adapters
+- [ ] Add summarization agent implementation and structured summary outputs
+- [ ] Parse conversations into speaker-attributed output with speaker list
+- [ ] Add live speech-to-text input from user microphone
+- [ ] Add package CLI command for `run --source ...`
 - [ ] Add optional persistence for transcripts and summaries
 
 ## Development Notes
 
-- Keep speech-to-text model access behind an interface to swap providers later
-- Keep summarization logic agent-specific and independent from ingestion code
-- Keep workflow orchestration thin and deterministic for easier testing
+- Keep speech-to-text access behind a backend abstraction to swap providers safely.
+- Keep preprocessing and transcription deterministic for repeatable tests.
+- Keep downstream summarization/agent logic decoupled from ingestion/transcription.
