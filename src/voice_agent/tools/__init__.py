@@ -1,1 +1,1 @@
-"""Tools package scaffold."""
+"""Tools package scaffold for future agent tools."""

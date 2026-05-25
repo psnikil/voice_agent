@@ -8,6 +8,9 @@ from .source_audio import (
     TranscriptionResult,
     WhisperBackend,
 )
+from .summary import StructuredSummary
+from .tools import AgentToolSpec, READ_FILE_TOOL_SPEC
+from .workflow_state import WorkflowState
 
 __all__ = [
     "MediaKind",
@@ -16,4 +19,8 @@ __all__ = [
     "TranscriptSegment",
     "TranscriptionResult",
     "WhisperBackend",
+    "StructuredSummary",
+    "AgentToolSpec",
+    "READ_FILE_TOOL_SPEC",
+    "WorkflowState",
 ]
