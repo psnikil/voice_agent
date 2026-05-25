@@ -1,0 +1,20 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# env
+.env
+
+# init files
+__init__.py
+
+# Cursor IDE (local agent rules, not for repo)
+.cursor/
+
