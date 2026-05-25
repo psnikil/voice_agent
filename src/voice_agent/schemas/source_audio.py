@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SourceType(StrEnum):
@@ -16,6 +16,13 @@ class SourceType(StrEnum):
 class MediaKind(StrEnum):
     AUDIO = "audio"
     VIDEO = "video"
+
+
+class WhisperBackend(StrEnum):
+    AUTO = "auto"
+    PYTHON = "python"
+    FASTER_WHISPER = "faster_whisper"
+    OPENAI_WHISPER_LOCAL = "openai_whisper_local"
 
 
 class SourceAudio(BaseModel):
@@ -31,4 +38,29 @@ class SourceAudio(BaseModel):
     mime_type: str | None = None
     extension: str | None = None
     did_convert: bool
+    metadata: dict[str, Any] | None = None
+
+
+class TranscriptSegment(BaseModel):
+    """A single transcript segment with optional confidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    text: str
+    confidence: float | None = Field(default=None, ge=0, le=1)
+
+
+class TranscriptionResult(BaseModel):
+    """Unified output from any Whisper backend implementation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: SourceAudio
+    backend: WhisperBackend
+    model_name: str
+    language: str | None = None
+    full_text: str
+    segments: list[TranscriptSegment]
     metadata: dict[str, Any] | None = None

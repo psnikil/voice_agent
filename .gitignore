@@ -12,9 +12,8 @@ wheels/
 # env
 .env
 
-# init files
-__init__.py
-
 # Cursor IDE (local agent rules, not for repo)
 .cursor/
 
+# data folders
+data/
