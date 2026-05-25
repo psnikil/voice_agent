@@ -12,9 +12,10 @@ from voice_agent.schemas import (
     StructuredSummary,
     TranscriptSegment,
     TranscriptionResult,
+    WorkflowSource,
     WhisperBackend,
 )
-from voice_agent.workflow.nodes import summarize_node, transcribe_node
+from voice_agent.workflow.nodes import router_node, summarize_node, transcribe_file_node, transcribe_node
 
 
 def _source_audio(path: Path, source_type: SourceType) -> SourceAudio:
@@ -39,8 +40,19 @@ def _transcription(source_audio: SourceAudio) -> TranscriptionResult:
     )
 
 
+def test_router_node_resolves_source_mode() -> None:
+    with patch(
+        "voice_agent.workflow.nodes.resolve_workflow_source",
+        return_value=WorkflowSource.LIVE_VOICE,
+    ) as resolve:
+        state = router_node({"source": "live_voice"})  # type: ignore[typeddict-item]
+
+    assert state == {"source": WorkflowSource.LIVE_VOICE}
+    resolve.assert_called_once_with("live_voice")
+
+
 @pytest.mark.parametrize("source_type", [SourceType.YOUTUBE, SourceType.FILE])
-def test_transcribe_node_routes_preprocesses_and_saves(
+def test_transcribe_file_node_routes_preprocesses_and_saves(
     tmp_path: Path, source_type: SourceType
 ) -> None:
     user_input = (
@@ -60,8 +72,9 @@ def test_transcribe_node_routes_preprocesses_and_saves(
     ):
         service_instance = service_cls.return_value
         service_instance.transcribe.return_value = transcription
-        state = transcribe_node({"user_input": user_input})
+        state = transcribe_file_node({"user_input": user_input})
 
+    assert state["source"] == WorkflowSource.LOCAL_FILE
     assert state["source_type"] == source_type
     assert state["transcription"] == transcription
     assert state["transcript_path"] == str(transcript_path)
@@ -74,6 +87,15 @@ def test_transcribe_node_routes_preprocesses_and_saves(
         source_input=user_input,
         metadata=source_audio.metadata,
     )
+
+
+def test_transcribe_node_aliases_transcribe_file_node() -> None:
+    expected = {"transcript_path": "data/temp/demo.txt"}
+    with patch("voice_agent.workflow.nodes.transcribe_file_node", return_value=expected) as transcribe:
+        state = transcribe_node({"user_input": "demo input"})
+
+    assert state == expected
+    transcribe.assert_called_once_with({"user_input": "demo input"})
 
 
 def test_summarize_node_calls_summary_agent() -> None:

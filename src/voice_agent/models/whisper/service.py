@@ -11,6 +11,7 @@ from voice_agent.models.whisper.backends import (
 )
 from voice_agent.models.whisper.base import WhisperBackendProtocol
 from voice_agent.models.whisper.config import WhisperSettings
+from voice_agent.models.whisper.memory import register_backend
 from voice_agent.schemas import SourceAudio, TranscriptionResult, WhisperBackend
 
 
@@ -36,12 +37,14 @@ class WhisperTranscriptionService:
         preferred = self.backend_override or self.settings.whisper_backend
         resolved = self._resolve_backend(preferred)
         backend = self._build_backend(resolved)
+        register_backend(backend)
         try:
             return backend.transcribe(source_audio)
         except (ImportError, RuntimeError):
             if resolved == WhisperBackend.PYTHON or not self.allow_fallback:
                 raise
             fallback_backend = self._build_backend(WhisperBackend.PYTHON)
+            register_backend(fallback_backend)
             return fallback_backend.transcribe(source_audio)
 
     def _resolve_backend(self, preferred: WhisperBackend) -> WhisperBackend:

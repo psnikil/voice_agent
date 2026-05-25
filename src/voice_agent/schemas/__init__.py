@@ -6,6 +6,7 @@ from .source_audio import (
     SourceType,
     TranscriptSegment,
     TranscriptionResult,
+    WorkflowSource,
     WhisperBackend,
 )
 from .summary import StructuredSummary
@@ -18,6 +19,7 @@ __all__ = [
     "SourceType",
     "TranscriptSegment",
     "TranscriptionResult",
+    "WorkflowSource",
     "WhisperBackend",
     "StructuredSummary",
     "AgentToolSpec",

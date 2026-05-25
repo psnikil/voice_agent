@@ -48,3 +48,23 @@ class PythonWhisperBackend:
 
         self._model = whisper.load_model(self._settings.whisper_model, device=self._settings.whisper_device)
         return self._model
+
+    def release_vram(self) -> list[str]:
+        """Drop the loaded whisper model and return GPU memory to the allocator."""
+
+        if self._model is None:
+            return []
+
+        model = self._model
+        self._model = None
+
+        try:
+            import torch
+
+            if hasattr(model, "to") and torch.cuda.is_available():
+                model.to("cpu")
+        except ImportError:
+            pass
+
+        del model
+        return ["whisper_python_model_released"]

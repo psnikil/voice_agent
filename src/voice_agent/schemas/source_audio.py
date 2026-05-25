@@ -13,6 +13,11 @@ class SourceType(StrEnum):
     FILE = "file"
 
 
+class WorkflowSource(StrEnum):
+    LIVE_VOICE = "live_voice"
+    LOCAL_FILE = "local_file"
+
+
 class MediaKind(StrEnum):
     AUDIO = "audio"
     VIDEO = "video"

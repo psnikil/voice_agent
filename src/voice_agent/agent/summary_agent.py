@@ -32,6 +32,7 @@ def build_summary_agent(settings: AgentSettings | None = None):
         model=configured_settings.ollama_model,
         base_url=configured_settings.ollama_base_url,
         temperature=configured_settings.ollama_temperature,
+        num_ctx=50000,
     )
     return create_agent(
         model=model,

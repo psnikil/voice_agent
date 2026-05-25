@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import urlparse
 
-from voice_agent.schemas import SourceAudio, SourceType
+from voice_agent.schemas import SourceAudio, SourceType, WorkflowSource
 from voice_agent.utils.file_processing import process_file_path
 from voice_agent.utils.youtube_processing import process_youtube_link
 
@@ -27,6 +27,25 @@ def classify_user_input(user_input: str) -> SourceType:
     raise ValueError(
         "Unsupported input. Provide a valid YouTube URL or an existing local file path."
     )
+
+
+def resolve_workflow_source(source: WorkflowSource | str | None) -> WorkflowSource:
+    """Normalize workflow source mode, defaulting to local file mode."""
+
+    if source is None:
+        return WorkflowSource.LOCAL_FILE
+    if isinstance(source, WorkflowSource):
+        return source
+    normalized_source = source.strip()
+    if not normalized_source:
+        return WorkflowSource.LOCAL_FILE
+    try:
+        return WorkflowSource(normalized_source)
+    except ValueError as exc:
+        supported_sources = ", ".join(mode.value for mode in WorkflowSource)
+        raise ValueError(
+            f"Unsupported source mode: {source!r}. Supported values: {supported_sources}."
+        ) from exc
 
 
 def preprocess_source(user_input: str, source_type: SourceType) -> SourceAudio:
