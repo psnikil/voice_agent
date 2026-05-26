@@ -15,39 +15,39 @@ Current implemented flow:
 - **live_voice**: microphone → `faster-whisper` live STT → task text (Press Enter to stop; say `quit` to exit)
 - **deep_agent**: `create_deep_agent` with `write_todos`, filesystem/shell tools, Whisper `transcribe_audio`, `ask_user` HITL, and `summary-agent` subagent
 - Loop repeats until the voice transcript is `quit` or `q`
-- Media normalization to 16 kHz mono PCM WAV where needed
+- Media normalization to 16 kHz mono PCM WAV where needed (batch/tool paths)
 - Unified transcription schemas for downstream agents
-- Persisted transcript text under `data/temp/` (file mode)
+- Transcripts from batch/tool runs can be persisted under `data/temp/`
 
 ## Latest Implemented Updates
 
-Since the prior README (summarization + flexible CLI):
+### Deep agent voice session (since live-voice-only routing)
 
-- **Source routing**
-  - `WorkflowSource` enum: `live_voice` | `local_file`
-  - LangGraph `router` node with conditional edges
-  - `main.py` flags: `--source`, `--input`, `--stop-key` (and `WHISPER_SOURCE_MODE` env default)
-- **Live microphone STT** (`src/voice_agent/models/live_whisper/`)
-  - `LiveWhisperProducer`: `sounddevice` mic capture → `numpy` chunks with monotonic `chunk_id`
-  - `LiveWhisperConsumer`: `faster_whisper.BatchedInferencePipeline` + VAD, ordered transcript assembly
-  - `LiveWhisperSession`: asyncio orchestration with configurable stop key (HITL)
-  - Defaults: `base` model, CUDA, `int8_float16` compute type
-- **Dependencies**
-  - Runtime: `numpy`, `sounddevice`
-  - Optional extras: `live` / `whisper_faster` → `faster-whisper`
-  - Benchmark extra: `tqdm`, `youtube-transcript-api`, `jiwer`
-- **Tests**
-  - Workflow routing tests (`tests/workflow/`)
-  - Live integration benchmark: `tests/models/live_whisper/test_live_transcription_benchmark.py`
-    - Real-time chunk simulation from YouTube audio (no model mocks)
-    - Per-chunk end-to-end latency (enqueue → inference complete)
-    - `tqdm` producer progress bar
-    - Optional grid latency cases (skipped by default)
-  - Whisper VRAM/memory tests (`tests/models/whisper/test_memory.py`)
-- **Scripts**
-  - `scripts/run_default_youtube.sh` → `uv run python main.py --source live_voice`
+From the deep-agent refactor (`main.py`, `workflow/`, `agent/`):
 
-Earlier features still in place: source preprocessing utilities, Whisper backends (`python`, `faster_whisper`, `openai_whisper_local`, `auto`), benchmark transcript fetch (`tests/scripts/fetch_youtube_truth.py`), summary agent (Ollama `qwen3:14b`).
+- **Voice-only entrypoint** — `uv run python main.py` (no `--source` / `--input` CLI flags on the graph)
+- **LangGraph loop** — `live_voice` ↔ `deep_agent` until quit; `WorkflowState` carries `task`, `turn_summary`, `deep_agent_thread_id`, `deep_agent_last_output`
+- **Deep agent** (`src/voice_agent/agent/deep_agent.py`)
+  - `create_deep_agent` + Ollama (`qwen3:14b` default)
+  - Tools: `transcribe_audio`, `ask_user`; built-ins: `write_todos`, filesystem, shell (`execute`)
+  - `summary-agent` subagent for file/YouTube summarize flows
+  - `CompositeBackend` with workspace shell under project root
+  - Structured output: `DeepAgentTurnSummary` (summary, key_outcomes, artifacts)
+- **Cross-turn continuity** — shared `thread_id` with `MemorySaver` checkpointer; prior turn messages replayed from `deep_agent_last_output` before each new voice task (resets on quit)
+- **HITL** — `HumanInTheLoopMiddleware` on shell, file writes/edits, `transcribe_audio`, and `ask_user`; CLI decisions via `utils/hitl.py`
+- **LangSmith** — `configure_langsmith_tracing()` at startup; env vars in `.env.example`
+- **Dependencies** — `deepagents`, `langsmith`, `langgraph-checkpoint`
+- **Tests** — workflow loop (`tests/workflow/`), agent middleware/tools (`tests/agent/`), HITL and LangSmith utils (`tests/utils/`)
+
+### Live microphone STT (earlier)
+
+- `LiveWhisperProducer` / `LiveWhisperConsumer` / `LiveWhisperSession` under `src/voice_agent/models/live_whisper/`
+- `sounddevice` capture → batched `faster-whisper` + VAD; Enter stops recording (background stdin listener)
+- Defaults: `medium` model, CUDA, `int8_float16`
+- Optional extras: `live` / `whisper_faster` → `faster-whisper`; `benchmark` for integration grids
+- Live integration benchmark: `tests/models/live_whisper/test_live_transcription_benchmark.py`
+
+Batch Whisper backends (`python`, `faster_whisper`, `openai_whisper_local`, `auto`) remain available to the deep agent via `transcribe_audio` and legacy helper nodes, not as the default graph entry.
 
 ## Project Layout
 
@@ -56,32 +56,41 @@ voice_agent/
 ├── main.py
 ├── pyproject.toml
 ├── scripts/
-│   └── run_default_youtube.sh   # live_voice quick start
+│   └── run_default_youtube.sh   # uv run python main.py
 ├── data/
 │   ├── temp/                    # normalized audio + transcripts
 │   └── test/                    # benchmark output files
 ├── src/voice_agent/
-│   ├── agent/                   # summary agent
+│   ├── agent/
+│   │   ├── deep_agent.py        # create_deep_agent + turn runner
+│   │   ├── middleware.py        # HITL + retry policies
+│   │   ├── summary_agent.py
+│   │   ├── tools/               # ask_user, transcribe_audio
+│   │   ├── subagents/           # summary-agent
+│   │   └── prompts/
 │   ├── models/
 │   │   ├── whisper/             # batch file transcription
 │   │   └── live_whisper/        # live mic producer/consumer/session
 │   ├── workflow/                # LangGraph graph + nodes
-│   ├── utils/                   # routing, youtube/file/audio, cleanup, VRAM
+│   ├── utils/                   # hitl, langsmith, transcription, audio, VRAM
 │   └── schemas/
 └── tests/
+    ├── agent/
     ├── models/
     │   ├── whisper/
     │   └── live_whisper/
     ├── workflow/
-    └── scripts/
+    └── utils/
 ```
 
 ## Tech Stack
 
 - Python 3.13
 - [uv](https://docs.astral.sh/uv/)
-- LangGraph
+- LangGraph + langgraph-checkpoint
 - LangChain + langchain-community
+- [deepagents](https://github.com/langchain-ai/deepagents) (`create_deep_agent`)
+- LangSmith (tracing)
 - OpenAI Whisper (`openai-whisper`)
 - Faster-Whisper (`faster-whisper`, optional extra for live voice and `auto` routing)
 - NumPy, SoundDevice (mic capture; requires system PortAudio)
@@ -160,7 +169,7 @@ LANGCHAIN_CALLBACKS_BACKGROUND=false
 
 `configure_langsmith_tracing()` runs at startup (`main.py` and `invoke_workflow`) and copies these values into the process environment so LangChain and Deep Agents traces appear in LangSmith automatically.
 
-### Batch transcription backends (`local_file`)
+### Batch transcription backends (tools / legacy helpers)
 
 The file transcription service accepts `SourceAudio` and returns `TranscriptionResult`.
 
@@ -185,11 +194,10 @@ Or:
 ./scripts/run_default_youtube.sh
 ```
 
-- Before each recording: type **q** + Enter at the CLI prompt to quit, or press Enter to start speaking.
-- Press **Enter** again to stop each voice capture (type **q** + Enter on that line to quit as well).
+- Speak your task when prompted; press **Enter** to stop each capture.
 - Say **quit** or **q** in the voice transcript to end the session.
-- Deep-agent history is kept across turns via a shared LangGraph thread plus an explicit session-history block injected into each new voice request; history resets only after quit.
-- Sensitive tool calls (shell, file writes, transcription, `ask_user`) pause for CLI approval via HITL middleware.
+- Cross-turn context: same deep-agent `thread_id` and replayed prior messages until quit (in-memory checkpointer; not durable across process restarts).
+- Sensitive tool calls (shell, file writes/edits, transcription, `ask_user`) pause for CLI approval via HITL middleware.
 
 ## Tests
 
@@ -202,7 +210,7 @@ PYTHONPATH=src uv run python -m pytest tests/models/whisper/test_settings.py tes
 Workflow, agents, and utilities:
 
 ```bash
-PYTHONPATH=src uv run python -m pytest tests/workflow/ tests/agent/ tests/utils/test_hitl.py
+PYTHONPATH=src uv run python -m pytest tests/workflow/ tests/agent/ tests/utils/test_hitl.py tests/utils/test_langsmith_tracing.py
 ```
 
 Batch Whisper integration benchmark (CUDA):
@@ -234,12 +242,12 @@ Live benchmark reports latency vs audio duration (RTF), WER/CER/token-F1, and av
 
 ## Roadmap
 
-- [x] Invoke a LangChain `deep_agent` and interface it through voice (live loop)
-- [ ] Add HITL confirmation for agent commands and for paths/YouTube links pasted via CLI
-- [ ] Expose and orchestrate tool use for the deep agent (file read, transcription, summarization, etc.)
-- [x] Integrate LangSmith for tracing, evaluation, and debugging of agent runs
+- [ ] Improve live producer strategy for more consistent live speech-to-text
+- [ ] Add durable conversation history for the deep agent (beyond in-memory thread replay)
+- [ ] Automatically detect when the user stops speaking (replace Enter-to-stop)
+- [ ] Reduce the number of HITL CLI approval prompts
 - [ ] Parse conversations into speaker-attributed output with speaker list
-- [ ] Add package CLI command for `run --source ...`
+- [ ] Add package CLI command for the voice session and optional legacy source modes
 - [ ] Add optional persistence for transcripts and summaries
 
 ## Development Notes
@@ -247,4 +255,4 @@ Live benchmark reports latency vs audio duration (RTF), WER/CER/token-F1, and av
 - Keep batch speech-to-text behind `models/whisper/` and live mic STT behind `models/live_whisper/`.
 - Keep preprocessing and file transcription deterministic for repeatable tests.
 - Live benchmark uses real model inference with paced chunk enqueue (mocks mic timing, not the model).
-- Keep summarization decoupled from ingestion; only the `local_file` branch runs `summarize`.
+- Default graph is voice-only; batch transcribe/summarize paths live on deep-agent tools and backward-compatible node helpers.
